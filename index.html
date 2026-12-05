@@ -1,0 +1,86 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>Sun Path AR</title>
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#0c1622;color:#fff;font:14px system-ui,sans-serif}
+video,canvas{position:fixed;inset:0;width:100%;height:100%;object-fit:cover}canvas{touch-action:none}
+.box{position:fixed;left:8px;right:8px;background:#000a;border-radius:10px;padding:8px 12px}
+#top{top:calc(8px + env(safe-area-inset-top))}#bot{bottom:calc(8px + env(safe-area-inset-bottom))}
+label{display:flex;justify-content:space-between}input[type=range]{width:100%;height:28px;accent-color:#ffb733}
+button{font:inherit;padding:7px 10px;border-radius:6px;border:0;background:#fff;color:#000}
+.r{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+#start{position:fixed;inset:0;margin:auto;width:220px;height:56px;background:#ffb733;font-weight:700}
+</style></head><body>
+<video id="v" playsinline muted autoplay></video><canvas id="c"></canvas>
+<div class="box" id="top"><div id="info"></div><div id="msg">Tap Start, then allow camera, motion and location.</div></div>
+<div class="box" id="bot"><label>Time <output id="tl"></output></label><input type="range" id="t" min="0" max="1439" step="5">
+<label>Date <output id="dl"></output></label><input type="range" id="d" min="0" max="364">
+<div class="r"><button id="now">Now</button><button id="play">Play day</button><button id="lf">Compass -</button><button id="rt">Compass +</button><span id="off">0°</span></div>
+<label>Camera zoom match <output id="fl"></output></label><input type="range" id="f" min="45" max="90" value="66"></div>
+<button id="start">Start camera</button>
+<script>
+const R=Math.PI/180,$=i=>document.getElementById(i),DECL=-1.9;
+let lat=10.155,lon=76.36,year,day,min,nudge=0,live=false,view={a:180,b:120,g:0},iosOff=null,timer,loc='Poickattussery (approx.)';
+function pos(y,d,m){ // d: day index, m: IST minutes
+ const jd=Date.UTC(y,0,1+d,0,m-330)/864e5+2440587.5,T=(jd-2451545)/36525;
+ const L=(280.46646+36000.76983*T)%360,M=(357.52911+35999.05029*T)*R;
+ const C=(1.914602-.004817*T)*Math.sin(M)+.019993*Math.sin(2*M)+.00029*Math.sin(3*M);
+ const om=(125.04-1934.136*T)*R,l=(L+C-.00569-.00478*Math.sin(om))*R,ob=(23.439291-.013004*T+.00256*Math.cos(om))*R;
+ const dec=Math.asin(Math.sin(ob)*Math.sin(l));
+ const ra=Math.atan2(Math.cos(ob)*Math.sin(l),Math.cos(l))/R;
+ let eq=((L-.0057-ra+540)%360-180)*4;
+ const H=((m-330+eq+4*lon)/4-180)*R,p=lat*R;
+ const el=Math.asin(Math.sin(p)*Math.sin(dec)+Math.cos(p)*Math.cos(dec)*Math.cos(H))/R;
+ const az=(Math.atan2(Math.sin(H),Math.cos(H)*Math.sin(p)-Math.tan(dec)*Math.cos(p))/R+540)%360;
+ return{el,az}}
+function times(y,d){let r,s,n=0,best=-99;for(let m=0;m<1440;m++){const e=pos(y,d,m).el;if(e>best){best=e;n=m}if(e>-.833){if(r===undefined)r=m;s=m}}return{r,s,n,best}}
+
+const idx=(m,d)=>(Date.UTC(year,m,d)-Date.UTC(year,0,1))/864e5;
+const hm=m=>m===undefined?'-':new Date(m*6e4).toLocaleTimeString('en-IN',{hour:'numeric',minute:'2-digit',hour12:true,timeZone:'UTC'});
+const c=$('c'),x=c.getContext('2d');
+let M;
+function matrix(){const a=(view.a+(live?-DECL:0)-nudge)*R,b=view.b*R,g=view.g*R,ca=Math.cos(a),sa=Math.sin(a),cb=Math.cos(b),sb=Math.sin(b),cg=Math.cos(g),sg=Math.sin(g);
+M=[[ca*cg-sa*sb*sg,-sa*cb,ca*sg+sa*sb*cg],[sa*cg+ca*sb*sg,ca*cb,sa*sg-ca*sb*cg],[-cb*sg,sb,cb*cg]]}
+function proj(az,el){const w=[Math.cos(el*R)*Math.sin(az*R),Math.cos(el*R)*Math.cos(az*R),Math.sin(el*R)];
+const d=[0,1,2].map(i=>M[0][i]*w[0]+M[1][i]*w[1]+M[2][i]*w[2]);if(-d[2]<.15)return null;
+const v=$('v'),W=innerWidth,H=innerHeight,vw=v.videoWidth||3,vh=v.videoHeight||4,s=Math.max(W/vw,H/vh),f=Math.max(vw,vh)*s/2/Math.tan($('f').value*R/2);
+let px=f*d[0]/-d[2],py=-f*d[1]/-d[2];const o=-((screen.orientation&&screen.orientation.angle)||0)*R;
+return[W/2+px*Math.cos(o)-py*Math.sin(o),H/2+px*Math.sin(o)+py*Math.cos(o)]}
+function line(pts,col,w,dash){x.strokeStyle=col;x.lineWidth=w;x.setLineDash(dash||[]);x.beginPath();let on=false;for(const p of pts){const q=p&&proj(p.az,p.el);if(!q){on=false;continue}on?x.lineTo(...q):x.moveTo(...q);on=true}x.stroke();x.setLineDash([])}
+function text(s,az,el,col){const q=proj(az,el);if(!q)return;x.font='bold 14px system-ui';x.textAlign='center';x.lineWidth=3;x.strokeStyle='#000';x.fillStyle=col||'#fff';x.strokeText(s,...q);x.fillText(s,...q)}
+const track=d=>Array.from({length:361},(_,i)=>{const p=pos(year,d,i*4);return p.el<-1?null:p});
+let cache={};
+function paths(){const k=[year,day,lat,lon].join();if(cache.k!==k)cache={k,day:track(day),jun:track(idx(5,21)),dec:track(idx(11,21)),t:times(year,day)};return cache}
+function draw(){
+const r=devicePixelRatio||1;c.width=innerWidth*r;c.height=innerHeight*r;x.setTransform(r,0,0,r,0,0);matrix();
+const P=paths();
+line(Array.from({length:181},(_,i)=>({az:i*2,el:0})),'#fff',2);
+['N','NE','E','SE','S','SW','W','NW'].forEach((n,i)=>text(n,i*45,-3));
+line(P.jun,'#ff7fb0',2,[6,6]);line(P.dec,'#6fd0ff',2,[6,6]);line(P.day,'#ffb733',5);
+for(let h=6;h<=18;h++){const p=pos(year,day,h*60);if(p.el>0)text((h%12||12)+(h<12?'am':'pm'),p.az,p.el+3)}
+for(const[m,n]of[[P.t.r,'Sunrise '],[P.t.s,'Sunset ']])if(m!==undefined){const p=pos(year,day,m);text(n+hm(m),p.az,-7,'#ffb733')}
+const s=pos(year,day,min),q=proj(s.az,s.el);
+if(q){x.beginPath();x.arc(...q,16,0,7);x.fillStyle=s.el>-.833?'#ffcf33':'#7778';x.fill();x.strokeStyle='#fff';x.lineWidth=2;x.stroke()}
+const fwd=[-M[0][2],-M[1][2]],head=(Math.atan2(...fwd)/R+360)%360,turn=(s.az-head+540)%360-180;
+$('info').textContent=`Facing ${Math.round(head)%360}° · Sun ${Math.round(s.az)}°, height ${s.el.toFixed(0)}°`+(q&&q[0]>0&&q[0]<innerWidth&&q[1]>0&&q[1]<innerHeight?'':` · turn ${turn>0?'right':'left'} ${Math.abs(turn).toFixed(0)}°`);
+$('tl').textContent=hm(min);$('dl').textContent=new Date(Date.UTC(year,0,1+day)).toLocaleDateString('en-IN',{day:'numeric',month:'short',timeZone:'UTC'});
+$('t').value=min;$('d').value=day;$('fl').textContent=$('f').value+'°';$('off').textContent=nudge+'°'}
+function now(){const n=new Date(Date.now()+198e5);year=n.getUTCFullYear();day=idx(n.getUTCMonth(),n.getUTCDate());min=n.getUTCHours()*60+n.getUTCMinutes();$('d').max=idx(11,31);draw()}
+function stop(){clearInterval(timer);timer=null;$('play').textContent='Play day'}
+$('t').oninput=e=>{stop();min=+e.target.value;draw()};$('d').oninput=e=>{day=+e.target.value;draw()};$('f').oninput=draw;
+$('now').onclick=()=>{stop();now()};
+$('play').onclick=()=>{if(timer)return stop();const t=paths().t;min=t.r;$('play').textContent='Pause';timer=setInterval(()=>{min+=4;if(min>=t.s){min=t.s;stop()}draw()},60)};
+$('lf').onclick=()=>{nudge--;draw()};$('rt').onclick=()=>{nudge++;draw()};
+function orient(e){if(e.beta===null)return;let a;
+if(e.webkitCompassHeading!==undefined){if(Math.abs(e.beta)<50&&Math.abs(e.gamma)<50){const o=360-e.webkitCompassHeading-e.alpha;if(iosOff===null)iosOff=o;else iosOff+=(((o-iosOff)%360+540)%360-180)*.05}
+if(iosOff===null){$('msg').textContent='Hold the phone nearly flat for a moment to find north.';return}a=e.alpha+iosOff}
+else if(e.absolute&&e.alpha!==null)a=e.alpha;else return;
+if(!live){live=true;$('msg').textContent=loc+'. Wave the phone in a figure 8 if north looks wrong.'}view={a,b:e.beta,g:e.gamma};draw()}
+let last;c.onpointerdown=e=>last=[e.clientX,e.clientY];c.onpointerup=c.onpointercancel=()=>last=null;
+c.onpointermove=e=>{if(!last||live)return;view.a+=(e.clientX-last[0])*.2;view.b=Math.min(175,Math.max(60,view.b+(e.clientY-last[1])*.2));last=[e.clientX,e.clientY];draw()};
+$('start').onclick=async()=>{$('start').hidden=true;
+try{if(window.DeviceOrientationEvent&&DeviceOrientationEvent.requestPermission)await DeviceOrientationEvent.requestPermission()}catch(e){}
+addEventListener('deviceorientationabsolute',orient);addEventListener('deviceorientation',orient);
+try{$('v').srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'},audio:false});$('v').onloadedmetadata=draw;$('msg').textContent='Finding north...'}catch(e){$('msg').textContent='Camera blocked. Open the https link in Chrome or Safari and allow the camera.'}
+navigator.geolocation&&navigator.geolocation.getCurrentPosition(p=>{lat=p.coords.latitude;lon=p.coords.longitude;loc='Using your GPS location';if(live)$('msg').textContent=loc;draw()},()=>{});
+setTimeout(()=>{if(!live)$('msg').textContent='No compass reading. Drag the screen to look around.'},5000)};
+addEventListener('resize',draw);now();
+</script></body></html>
